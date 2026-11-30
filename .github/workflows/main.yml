@@ -25,7 +25,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential curl flex git libelf-dev libssl-dev python3 lld
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libelf-dev libssl-dev python3 lld
 
       - name: Setup Official Google AOSP Clang (r596125)
         run: |
@@ -52,8 +52,7 @@ jobs:
 #include <linux/notifier.h>
 #include <linux/vmpressure.h>
 
-static int vmpressure_mod_cb(struct notifier_block *nb,
-			     unsigned long pressure, void *data)
+static int vmpressure_mod_cb(struct notifier_block *nb, unsigned long pressure, void *data)
 {
 	pr_info("vmpressure_mod: pressure=%lu data=%p\n", pressure, data);
 	return NOTIFY_DONE;
@@ -107,7 +106,7 @@ EOF
           CONFIG_PATH=$(find arch/arm64/configs -type f \( -name "bengal-perf_defconfig" -o -name "*bengal-perf*defconfig" \) | head -n 1)
 
           if [ -z "$CONFIG_PATH" ]; then
-            echo "Erro crítico: Nenhum defconfig 'bengal-perf_defconfig' foi encontrado!"
+            echo "Erro critico: Nenhum defconfig 'bengal-perf_defconfig' foi encontrado!"
             find arch/arm64/configs -maxdepth 3
             exit 1
           fi
