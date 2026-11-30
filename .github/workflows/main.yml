@@ -19,7 +19,7 @@ jobs:
 
       - name: Checkout Commit 2efa8566be6c
         run: |
-          git checkout -f 2efa8566be6c
+          git checkout 2efa8566be6c
           git log -1 --oneline
 
       - name: Install Build Dependencies
@@ -30,260 +30,69 @@ jobs:
       - name: Setup Official Google AOSP Clang (r596125)
         run: |
           echo "Baixando toolchain oficial do Google (clang-r596125) na VM..."
-          rm -rf "$HOME/aosp-clang"
-          git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 "$HOME/aosp-clang"
-          git -C "$HOME/aosp-clang" sparse-checkout set clang-r596125
+          rm -rf $HOME/aosp-clang
+          git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 $HOME/aosp-clang
+          cd $HOME/aosp-clang
+          git sparse-checkout set clang-r596125
 
-          echo "$HOME/aosp-clang/clang-r596125/bin" >> "$GITHUB_PATH"
+          echo "$HOME/aosp-clang/clang-r596125/bin" >> $GITHUB_PATH
 
       - name: Verify Official Clang Version
         run: |
           export PATH="$HOME/aosp-clang/clang-r596125/bin:$PATH"
           clang --version
 
-      - name: Create Compression Module Source (Fallback if folder not present)
+      - name: Create vmpressure Module Source (Fallback if folder not present)
         run: |
           if [ ! -d "test_module" ]; then
             mkdir -p test_module
-
-            cat << 'EOF' > test_module/hello_test.c
+            cat << 'EOF' > test_module/vmpressure_notifier_mod.c
 #include <linux/init.h>
-#include <linux/module.h>
 #include <linux/kernel.h>
-#include <linux/crypto.h>
-#include <linux/vmalloc.h>
-#include <linux/string.h>
+#include <linux/module.h>
+#include <linux/notifier.h>
+#include <linux/vmpressure.h>
 
-#define ALG_NAME        "lz_zram_test"
-#define DRV_NAME        "lz_zram_test-generic"
-#define WINDOW_SIZE     4096U
-#define MAX_MATCH_LEN   18U
-#define MIN_MATCH_LEN   3U
-#define TOKEN_MATCH     0x80U
+static int vmpressure_mod_cb(struct notifier_block *nb,
+			     unsigned long pressure, void *data)
+{
+	pr_info("vmpressure_mod: pressure=%lu data=%p\n", pressure, data);
+	return NOTIFY_DONE;
+}
 
-struct lz_comp_ctx {
-	u8 *work_buf;
+static struct notifier_block vmpressure_mod_nb = {
+	.notifier_call = vmpressure_mod_cb,
 };
 
-static int lz_comp_init(struct crypto_tfm *tfm)
+static int __init vmpressure_mod_init(void)
 {
-	struct lz_comp_ctx *ctx = crypto_tfm_ctx(tfm);
+	int ret;
 
-	ctx->work_buf = vzalloc(WINDOW_SIZE * 2U);
-	if (!ctx->work_buf)
-		return -ENOMEM;
-
-	return 0;
-}
-
-static void lz_comp_exit(struct crypto_tfm *tfm)
-{
-	struct lz_comp_ctx *ctx = crypto_tfm_ctx(tfm);
-
-	vfree(ctx->work_buf);
-	ctx->work_buf = NULL;
-}
-
-/*
- * Formato de stream simples e reversível:
- * - Literal: 0x00 | (len - 1) [len = 1..128], seguido de `len` bytes
- * - Match:   0x80 | (match_len - 3) [match_len = 3..18], seguido de:
- *            offset_hi, offset_lo (distância para trás = 1..4095)
- */
-static int lz_comp_compress(struct crypto_tfm *tfm, const u8 *src,
-			    unsigned int slen, u8 *dst, unsigned int *dlen)
-{
-	struct lz_comp_ctx *ctx = crypto_tfm_ctx(tfm);
-	unsigned int ip = 0;
-	unsigned int op = 0;
-	unsigned int cap;
-
-	if (!ctx || !ctx->work_buf || !src || !dst || !dlen)
-		return -EINVAL;
-
-	cap = *dlen;
-	if (cap == 0)
-		return -EMSGSIZE;
-
-	while (ip < slen) {
-		unsigned int best_len = 0;
-		unsigned int best_dist = 0;
-		unsigned int search_start;
-		unsigned int p;
-
-		search_start = (ip > WINDOW_SIZE - 1U) ? (ip - (WINDOW_SIZE - 1U)) : 0;
-
-		for (p = search_start; p < ip; p++) {
-			unsigned int len = 0;
-			unsigned int max_possible = slen - ip;
-
-			if (max_possible > MAX_MATCH_LEN)
-				max_possible = MAX_MATCH_LEN;
-
-			while (len < max_possible && src[p + len] == src[ip + len])
-				len++;
-
-			if (len >= MIN_MATCH_LEN && len > best_len) {
-				unsigned int dist = ip - p;
-
-				if (dist <= 0x0fffU) {
-					best_len = len;
-					best_dist = dist;
-					if (best_len == MAX_MATCH_LEN)
-						break;
-				}
-			}
-		}
-
-		if (best_len >= MIN_MATCH_LEN) {
-			if (op + 3U > cap)
-				return -EMSGSIZE;
-
-			dst[op++] = (u8)(TOKEN_MATCH | ((best_len - MIN_MATCH_LEN) & 0x0fU));
-			dst[op++] = (u8)((best_dist >> 8) & 0xffU);
-			dst[op++] = (u8)(best_dist & 0xffU);
-			ip += best_len;
-		} else {
-			unsigned int lit_start = ip;
-			unsigned int lit_len = 0;
-
-			while (ip < slen && lit_len < 128U) {
-				unsigned int has_match = 0;
-				unsigned int s_start = (ip > WINDOW_SIZE - 1U) ?
-						       (ip - (WINDOW_SIZE - 1U)) : 0;
-				unsigned int q;
-
-				if (lit_len > 0 && slen - ip >= MIN_MATCH_LEN) {
-					for (q = s_start; q < ip; q++) {
-						if (src[q] == src[ip] &&
-						    src[q + 1] == src[ip + 1] &&
-						    src[q + 2] == src[ip + 2] &&
-						    (ip - q) <= 0x0fffU) {
-							has_match = 1;
-							break;
-						}
-					}
-				}
-
-				if (has_match)
-					break;
-
-				ip++;
-				lit_len++;
-			}
-
-			if (op + 1U + lit_len > cap)
-				return -EMSGSIZE;
-
-			dst[op++] = (u8)((lit_len - 1U) & 0x7fU);
-			memcpy(&dst[op], &src[lit_start], lit_len);
-			op += lit_len;
-		}
-	}
-
-	*dlen = op;
-	return 0;
-}
-
-static int lz_comp_decompress(struct crypto_tfm *tfm, const u8 *src,
-			      unsigned int slen, u8 *dst, unsigned int *dlen)
-{
-	struct lz_comp_ctx *ctx = crypto_tfm_ctx(tfm);
-	unsigned int ip = 0;
-	unsigned int op = 0;
-	unsigned int cap;
-
-	if (!ctx || !ctx->work_buf || !src || !dst || !dlen)
-		return -EINVAL;
-
-	cap = *dlen;
-
-	while (ip < slen) {
-		u8 token = src[ip++];
-
-		if (token & TOKEN_MATCH) {
-			unsigned int mlen = (token & 0x0fU) + MIN_MATCH_LEN;
-			unsigned int dist;
-			unsigned int i;
-
-			if (ip + 2U > slen)
-				return -EPROTO;
-
-			dist = ((unsigned int)src[ip] << 8) | (unsigned int)src[ip + 1];
-			ip += 2U;
-
-			if (dist == 0 || dist > op)
-				return -EPROTO;
-			if (op + mlen > cap)
-				return -ENOSPC;
-
-			for (i = 0; i < mlen; i++) {
-				dst[op] = dst[op - dist];
-				op++;
-			}
-		} else {
-			unsigned int llen = (token & 0x7fU) + 1U;
-
-			if (ip + llen > slen)
-				return -EPROTO;
-			if (op + llen > cap)
-				return -ENOSPC;
-
-			memcpy(&dst[op], &src[ip], llen);
-			ip += llen;
-			op += llen;
-		}
-	}
-
-	*dlen = op;
-	return 0;
-}
-
-static struct crypto_alg lz_zram_alg = {
-	.cra_name		= ALG_NAME,
-	.cra_driver_name	= DRV_NAME,
-	.cra_flags		= CRYPTO_ALG_TYPE_COMPRESS,
-	.cra_ctxsize		= sizeof(struct lz_comp_ctx),
-	.cra_module		= THIS_MODULE,
-	.cra_init		= lz_comp_init,
-	.cra_exit		= lz_comp_exit,
-	.cra_u			= {
-		.compress = {
-			.coa_compress	= lz_comp_compress,
-			.coa_decompress	= lz_comp_decompress,
-		},
-	},
-};
-
-static int __init hello_init(void)
-{
-	int ret = crypto_register_alg(&lz_zram_alg);
+	ret = vmpressure_notifier_register(&vmpressure_mod_nb);
 	if (ret) {
-		pr_err("%s: falha ao registrar algoritmo (%d)\n", ALG_NAME, ret);
+		pr_err("vmpressure_mod: register failed (%d)\n", ret);
 		return ret;
 	}
 
-	pr_info("%s: modulo de compressao registrado com sucesso na crypto API!\n",
-		ALG_NAME);
+	pr_info("vmpressure_mod: registered\n");
 	return 0;
 }
 
-static void __exit hello_exit(void)
+static void __exit vmpressure_mod_exit(void)
 {
-	crypto_unregister_alg(&lz_zram_alg);
-	pr_info("%s: modulo de compressao finalizado.\n", ALG_NAME);
+	vmpressure_notifier_unregister(&vmpressure_mod_nb);
+	pr_info("vmpressure_mod: unregistered\n");
 }
 
-module_init(hello_init);
-module_exit(hello_exit);
+module_init(vmpressure_mod_init);
+module_exit(vmpressure_mod_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("djfjfjfjjf");
-MODULE_DESCRIPTION("Moto G30 sm6225 LZ Compression Module for zram via Crypto API");
+MODULE_DESCRIPTION("Moto G30 vmpressure_notifier_register Module");
 EOF
-
             cat << 'EOF' > test_module/Makefile
-obj-m += hello_test.o
+obj-m += vmpressure_notifier_mod.o
 EOF
           fi
 
@@ -293,18 +102,16 @@ EOF
           JOBS="$(nproc)"
 
           echo "Procurando defconfig do bengal-perf..."
-          CONFIG_PATH=$(find arch/arm64/configs -type f \( -name "bengal-perf_defconfig" -o -name "*bengal-perf*defconfig" \) | head -n 1)
+          CONFIG_PATH=$(find arch/arm64/configs -name "bengal-perf_defconfig" -o -name "*bengal-perf*defconfig" | head -n 1)
 
           if [ -z "$CONFIG_PATH" ]; then
             echo "Erro crítico: Nenhum defconfig 'bengal-perf_defconfig' foi encontrado!"
             find arch/arm64/configs -maxdepth 3
             exit 1
           fi
-
-          DEFCONFIG="${CONFIG_PATH#arch/arm64/configs/}"
+          DEFCONFIG=$(echo "$CONFIG_PATH" | sed 's|arch/arm64/configs/||')
           echo "Usando defconfig: $DEFCONFIG"
 
-          # Compilação estrita com LLVM=1 e LLVM_IAS=1 usando o Clang oficial r596125 do Google
           make -j"$JOBS" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 "$DEFCONFIG"
           make -j"$JOBS" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 modules_prepare
           make -j"$JOBS" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 M=test_module modules
@@ -312,6 +119,6 @@ EOF
       - name: Upload Compiled .ko Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: moto-g30-official-clang-module
-          path: out/test_module/hello_test.ko
+          name: moto-g30-vmpressure-module
+          path: out/**/vmpressure_notifier_mod.ko
           if-no-files-found: error
