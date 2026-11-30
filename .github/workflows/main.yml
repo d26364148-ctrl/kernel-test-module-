@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'zram_comp_test.c'
       - 'vmpressure_notifier_mod.c'
       - 'test_module/**'
       - '.github/workflows/main.yml'
@@ -18,9 +19,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Salvar vmpressure_notifier_mod.c da raiz antes do checkout
+      - name: Salvar fonte do modulo da raiz antes do checkout
         run: |
-          cp -f vmpressure_notifier_mod.c /tmp/vmpressure_notifier_mod.c
+          if [ -f "zram_comp_test.c" ]; then
+            cp -f zram_comp_test.c /tmp/mod_source.c
+            printf 'zram_comp_test\n' > /tmp/mod_name.txt
+          elif [ -f "vmpressure_notifier_mod.c" ]; then
+            cp -f vmpressure_notifier_mod.c /tmp/mod_source.c
+            printf 'vmpressure_notifier_mod\n' > /tmp/mod_name.txt
+          else
+            echo "Erro: nenhum arquivo .c de modulo encontrado na raiz."
+            exit 1
+          fi
 
       - name: Checkout Commit 2efa8566be6c
         run: |
@@ -37,8 +47,7 @@ jobs:
           echo "Baixando toolchain oficial do Google (clang-r596125) na VM..."
           rm -rf "$HOME/aosp-clang"
           git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 "$HOME/aosp-clang"
-          cd "$HOME/aosp-clang"
-          git sparse-checkout set clang-r596125
+          git -C "$HOME/aosp-clang" sparse-checkout set clang-r596125
           echo "$HOME/aosp-clang/clang-r596125/bin" >> "$GITHUB_PATH"
 
       - name: Verify Official Clang Version
@@ -48,9 +57,10 @@ jobs:
 
       - name: Criar pasta test_module, copiar .c e criar Makefile
         run: |
+          MOD_NAME=$(cat /tmp/mod_name.txt)
           mkdir -p test_module
-          cp -f /tmp/vmpressure_notifier_mod.c test_module/vmpressure_notifier_mod.c
-          printf 'obj-m += vmpressure_notifier_mod.o\n' > test_module/Makefile
+          cp -f /tmp/mod_source.c "test_module/${MOD_NAME}.c"
+          printf 'obj-m += %s.o\n' "$MOD_NAME" > test_module/Makefile
           ls -la test_module
 
       - name: Prepare Kernel Headers & Build Module with LLVM
@@ -75,5 +85,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: moto-g30-official-clang-module
-          path: out/**/vmpressure_notifier_mod.ko
+          path: out/test_module/*.ko
           if-no-files-found: error
