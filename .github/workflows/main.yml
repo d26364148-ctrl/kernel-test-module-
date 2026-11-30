@@ -19,33 +19,32 @@ jobs:
 
       - name: Checkout Commit 2efa8566be6c
         run: |
-          git checkout 2efa8566be6c
+          git checkout -f 2efa8566be6c
           git log -1 --oneline
 
       - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libelf-dev libssl-dev python3 lld
+          sudo apt-get install -y bc bison build-essential curl flex git libelf-dev libssl-dev python3 lld
 
       - name: Setup Official Google AOSP Clang (r596125)
         run: |
           echo "Baixando toolchain oficial do Google (clang-r596125) na VM..."
-          rm -rf $HOME/aosp-clang
-          git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 $HOME/aosp-clang
-          cd $HOME/aosp-clang
-          git sparse-checkout set clang-r596125
-
-          echo "$HOME/aosp-clang/clang-r596125/bin" >> $GITHUB_PATH
+          rm -rf "$HOME/aosp-clang"
+          git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 "$HOME/aosp-clang"
+          git -C "$HOME/aosp-clang" sparse-checkout set clang-r596125
+          echo "$HOME/aosp-clang/clang-r596125/bin" >> "$GITHUB_PATH"
 
       - name: Verify Official Clang Version
         run: |
           export PATH="$HOME/aosp-clang/clang-r596125/bin:$PATH"
           clang --version
 
-      - name: Create vmpressure Module Source (Fallback if folder not present)
+      - name: Prepare vmpressure Module Source
         run: |
-          if [ ! -d "test_module" ]; then
-            mkdir -p test_module
+          mkdir -p test_module
+
+          if [ ! -f "test_module/vmpressure_notifier_mod.c" ]; then
             cat << 'EOF' > test_module/vmpressure_notifier_mod.c
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -91,6 +90,9 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR("djfjfjfjjf");
 MODULE_DESCRIPTION("Moto G30 vmpressure_notifier_register Module");
 EOF
+          fi
+
+          if [ ! -s "test_module/Makefile" ]; then
             cat << 'EOF' > test_module/Makefile
 obj-m += vmpressure_notifier_mod.o
 EOF
@@ -102,14 +104,15 @@ EOF
           JOBS="$(nproc)"
 
           echo "Procurando defconfig do bengal-perf..."
-          CONFIG_PATH=$(find arch/arm64/configs -name "bengal-perf_defconfig" -o -name "*bengal-perf*defconfig" | head -n 1)
+          CONFIG_PATH=$(find arch/arm64/configs -type f \( -name "bengal-perf_defconfig" -o -name "*bengal-perf*defconfig" \) | head -n 1)
 
           if [ -z "$CONFIG_PATH" ]; then
             echo "Erro crítico: Nenhum defconfig 'bengal-perf_defconfig' foi encontrado!"
             find arch/arm64/configs -maxdepth 3
             exit 1
           fi
-          DEFCONFIG=$(echo "$CONFIG_PATH" | sed 's|arch/arm64/configs/||')
+
+          DEFCONFIG="${CONFIG_PATH#arch/arm64/configs/}"
           echo "Usando defconfig: $DEFCONFIG"
 
           make -j"$JOBS" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 "$DEFCONFIG"
@@ -120,5 +123,5 @@ EOF
         uses: actions/upload-artifact@v4
         with:
           name: moto-g30-vmpressure-module
-          path: out/**/vmpressure_notifier_mod.ko
+          path: out/test_module/vmpressure_notifier_mod.ko
           if-no-files-found: error
